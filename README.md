@@ -1,152 +1,101 @@
+# GLM-4.7-Flash (MoE 30B-A3B) บน DGX Spark ด้วย SGLang
+
+> รันบน **DGX Spark (GB10) เครื่องเดียว** · SGLang (Docker)
+> ทดสอบจริงโดย **neronain** · <https://www.facebook.com/neronain.minidev>
+
+🇬🇧 English: [README.en.md](README.en.md)
 
 ---
 
-# 🚀 คู่มือการรัน GLM-4.7-Flash บน Local ด้วย SGLang และ Docker
+## สรุปใน 30 วินาที
 
-บทความนี้เป็นคู่มือสำหรับการใช้งานและ Deploy โมเดล **GLM-4.7-Flash** ผ่าน **SGLang** บนเครื่อง Local หรือ Server ของคุณ โดยใช้ `docker-compose` เพื่อลดปัญหาความยุ่งยากของการจัดการ Environment และ Dependency
+| | |
+|---|---|
+| โมเดล | `zai-org/GLM-4.7-Flash` |
+| Engine | SGLang (Docker) |
+| Runtime image | `lmsysorg/sglang:latest` |
+| ฮาร์ดแวร์ที่ทดสอบ | DGX Spark (GB10) เครื่องเดียว |
+| หน่วยความจำที่ต้องมี | ~60 GB (bf16, active 3B) |
+| ฟีเจอร์ | agentic · reasoning (glm47) · tool calling (glm47) · speculative decoding (EAGLE) |
 
-🔗 **ลิงก์อ้างอิงโมเดล (Hugging Face):** [unsloth/GLM-4.7-Flash](https://huggingface.co/unsloth/GLM-4.7-Flash) และ [zai-org/GLM-4.7-Flash](https://huggingface.co/zai-org/GLM-4.7-Flash)
+MoE 30B ที่ active แค่ 3B — เร็วกว่าที่ขนาดบอกมาก และเก่งด้าน agentic/reasoning/coding
 
-## 🌟 ทำไมต้อง GLM-4.7-Flash + SGLang?
+ใช้ **SGLang** ไม่ใช่ vLLM เพราะ RadixAttention จัดการ prompt ที่ซ้ำกันได้ดี (agentic workflow
+ยิง system prompt เดิมทุกครั้ง) และรองรับ **speculative decoding แบบ EAGLE**
 
-* **GLM-4.7-Flash:** เป็นโมเดลสถาปัตยกรรม MoE (30B-A3B) ที่ทรงพลังมากในกลุ่มโมเดลขนาด 30B โดดเด่นด้าน Agentic, Reasoning และ Coding
-* **SGLang:** เป็นเอนจินที่มีการจัดการหน่วยความจำ (RadixAttention) ที่ฉลาดมาก เหมาะสำหรับงานที่ต้องทำ Prompt ซ้ำๆ (Agentic Workflow) และรองรับฟีเจอร์ **Speculative Decoding (EAGLE)** ทำให้เจนเนอเรตข้อความได้เร็วกว่าปกติมหาศาล
-
----
-
-## 🛠️ สิ่งที่ต้องเตรียม (Prerequisites)
-
-ก่อนเริ่มต้น กรุณาตรวจสอบให้แน่ใจว่าเครื่องของคุณมี:
-
-1. การ์ดจอ NVIDIA (VRAM แนะนำ 24GB ขึ้นไปสำหรับการตั้งค่าปกติ)
-2. ติดตั้ง `Docker` และ `Docker Compose`
-3. ติดตั้ง `NVIDIA Container Toolkit` เรียบร้อยแล้ว (เพื่อให้ Docker มองเห็น GPU)
-4. บัญชี Hugging Face และ Access Token (สร้างได้ที่ [Settings -> Tokens](https://huggingface.co/settings/tokens))
+> ⚠️ **LMDS ยังไม่ generate controller ของ SGLang** — `lmds recipes` มีสูตรของโมเดลนี้ไว้อ้างอิง
+> แต่ยังต้องรันด้วย docker compose ตามด้านล่าง
 
 ---
 
-## ⚙️ วิธีการติดตั้งและ Deploy
+## วิธีที่แนะนำ: ใช้ LMDS สร้างให้
 
-### ขั้นตอนที่ 1: สร้างไฟล์ `docker-compose.yml`
-
-สร้างโฟลเดอร์สำหรับโปรเจกต์ และสร้างไฟล์ `docker-compose.yml` โดยใส่โค้ดด้านล่างนี้ลงไป (ค่าเริ่มต้นนี้ตั้งไว้สำหรับเครื่องที่มี **GPU 1 ใบ**)
-
-```yaml
-services:
-  sglang-glm:
-    image: lmsysorg/sglang:latest
-    container_name: sglang_glm47
-    restart: unless-stopped
-    ports:
-      - "8000:8000"
-    volumes:
-      # เก็บ Cache ไว้ในเครื่อง เพื่อไม่ต้องดาวน์โหลดโมเดลใหม่ทุกครั้งที่รัน Docker
-      - ~/.cache/huggingface:/root/.cache/huggingface
-    environment:
-      - HF_TOKEN=${HF_TOKEN:-}
-    # [สำคัญ] สำหรับการทำงานที่รวดเร็วและรองรับ Multi-GPU ในอนาคต
-    shm_size: "32gb"
-    ipc: host  
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1  # หากมี GPU หลายใบ ให้แก้ตัวเลขนี้ (เช่น 2 หรือ 4)
-              capabilities: [gpu]
-    command:
-      - python3
-      - -m
-      - sglang.launch_server
-      - --model-path
-      - zai-org/GLM-4.7-Flash
-      - --tp-size
-      - "1"     # ต้องตั้งให้ตรงกับ count ด้านบน (จำนวน GPU ที่ใช้)
-      - --tool-call-parser
-      - glm47
-      - --reasoning-parser
-      - glm45
-      - --speculative-algorithm
-      - EAGLE
-      - --speculative-num-steps
-      - "3"
-      - --speculative-eagle-topk
-      - "1"
-      - --speculative-num-draft-tokens
-      - "4"
-      - --mem-fraction-static
-      - "0.8"
-      - --served-model-name
-      - glm-4.7-flash
-      - --host
-      - 0.0.0.0
-      - --port
-      - "8000"
-
-```
-
-> **📌 ข้อควรระวัง (Tips):**
-> * `ipc: host` และ `shm_size: "32gb"` เป็นสิ่งจำเป็นมาก หากไม่มี อาจทำให้คอนเทนเนอร์ล่ม (Crash) ได้
-> * `--tp-size` (Tensor Parallelism) ต้องตั้งให้เท่ากับจำนวน GPU (`count`) ที่เราอนุญาตให้ Docker ใช้
-> 
-> 
-
-### ขั้นตอนที่ 2: รัน Docker Compose
-
-รันคำสั่งด้านล่างในเทอร์มินัล (อย่าลืมแทนที่ `YOUR_HF_TOKEN` ด้วย Token ของคุณเอง):
+[LMDS](https://github.com/neronain/AutoDeployDGXProject) เก็บ**สูตรของโมเดลนี้ไว้ในตัวโปรแกรมแล้ว**
+— ค่า image / parser / quantization ที่หน้านี้อธิบาย ถูกใส่ให้อัตโนมัติ **โดยไม่ต้องมี API key ของ LLM**
 
 ```bash
-HF_TOKEN="YOUR_HF_TOKEN" docker compose up -d
-
+lmds recipes zai-org/GLM-4.7-Flash          # ดูสูตร + ที่มา
+lmds deploy zai-org/GLM-4.7-Flash \
+  --target dgx-spark-single --no-llm --yes
 ```
 
-*(⚠️ คำเตือน: อย่า push token ส่วนตัวของคุณขึ้น public repository เด็ดขาด)*
+ได้ controller มาตรฐาน (ผ่าน `audit-controllers.py` 0 error 0 warning) ที่มีครบทั้ง
+`download` · `verify-files` · `start` · `stop` · `status` · `logs` · `test-text` · `doctor`
 
-### ขั้นตอนที่ 3: ตรวจสอบสถานะ
-
-หลังจากสั่งรันแล้ว ระบบจะทำการดาวน์โหลดน้ำหนักโมเดล (Weights) ซึ่งอาจใช้เวลาสักครู่ ขึ้นอยู่กับความเร็วอินเทอร์เน็ต สามารถดู Log การทำงานได้ด้วยคำสั่ง:
+### รันด้วย docker compose
 
 ```bash
-docker compose logs -f
-
+docker compose up -d && docker compose logs -f
 ```
 
-เมื่อเห็นข้อความที่ระบุว่า Server is running ที่ `[http://0.0.0.0:8000](http://0.0.0.0:8000)` ถือว่าพร้อมใช้งาน!
+ค่าที่สำคัญ (อยู่ใน `docker-compose.yml`):
+
+```text
+--tool-call-parser glm47      --reasoning-parser glm47
+--speculative-algorithm EAGLE --mem-fraction-static 0.85
+--tp-size 1                   # ต้องตรงกับจำนวน GPU ที่ประกาศไว้ใน deploy.resources
+```
+
+`--tp-size` ที่ไม่ตรงกับจำนวน GPU จริงคือสาเหตุที่พบบ่อยที่สุดที่เซิร์ฟเวอร์ขึ้นไม่ได้
 
 ---
 
-## 💬 การทดสอบใช้งาน (API Testing)
-
-SGLang มี API ที่ทำงานเข้ากันได้กับ OpenAI เต็มรูปแบบ (OpenAI-Compatible API) คุณสามารถทดสอบยิง Request ง่ายๆ ผ่าน `curl`:
+## ตรวจว่าใช้งานได้จริง
 
 ```bash
-curl -X POST "http://localhost:8000/v1/chat/completions" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "model": "glm-4.7-flash",
-       "messages": [
-         {
-           "role": "system",
-           "content": "You are a helpful assistant."
-         },
-         {
-           "role": "user",
-           "content": "ช่วยอธิบายหลักการทำงานของ Docker ให้ฟังหน่อย"
-         }
-       ]
-     }'
-
+curl -s http://localhost:8000/v1/models | jq .
+curl -s http://localhost:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"glm-4.7-flash","messages":[{"role":"user","content":"2+2=?"}],"max_tokens":32}'
 ```
+
+ถ้าใช้ controller ของ LMDS: `./glm-4-7-flash-single.sh test-text`
 
 ---
 
-## 📝 วิธีการปิดระบบ
+## พังแล้วดูตรงไหน
 
-หากต้องการหยุดการทำงานของโมเดล ให้ใช้คำสั่ง:
+| อาการ | ตรวจ |
+|---|---|
+| `/health` ไม่ตอบสักที | โมเดลใหญ่โหลดนานหลายนาที — ดู log ก่อนสรุปว่าค้าง |
+| OOM ตอน warm-up | ลด `--gpu-memory-utilization` ทีละ 0.05 |
+| `LocalEntryNotFoundError` ทั้งที่ไฟล์ครบ | HF cache อยู่คนละเลย์เอาต์ — ตั้ง `HF_HUB_CACHE` ให้ตรง |
+| ดาวน์โหลดค้าง/ไฟล์ไม่ครบ | `verify-files` แล้ว `download` ซ้ำ (resume ได้) |
+| ไม่รู้ว่ามีโมเดลอยู่ในเครื่องแล้วหรือยัง | `lmds scan` |
 
-```bash
-docker compose down
-
-```
+| เซิร์ฟเวอร์ไม่ขึ้น | `--tp-size` ไม่ตรงกับจำนวน GPU ใน `deploy.resources.reservations.devices.count` |
+| OOM | ลด `--mem-fraction-static` ทีละ 0.05 |
 
 ---
+
+## ที่มาและขอบเขต
+
+- ทดสอบบน DGX Spark (GB10) เครื่องเดียว · SGLang latest · EAGLE speculative decoding
+
+> **สถานะ**: ค่าที่ระบุในหน้านี้มาจากการรันจริงบนฮาร์ดแวร์ที่ระบุไว้ ไม่ใช่การประเมิน
+> เครื่องต่างรุ่นอาจต้องปรับ context และ `--gpu-memory-utilization` เอง
+
+## อ่านต่อ
+
+- [AutoDeployDGXProject](https://github.com/neronain/AutoDeployDGXProject) — ตัวสร้าง controller อัตโนมัติจากลิงก์ Hugging Face
+- [dgx-spark-all-controllers](https://github.com/neronain/dgx-spark-all-controllers) — controller สำเร็จรูป 22 ตัวสำหรับ DGX Spark
